@@ -153,6 +153,11 @@ mod's state is the same. When two PCs' numbers differ, the session reports
 "mods' state" and the log lists each mod's number, so the player can see which
 mod parted.
 
+When a player's list of mods differs from the host's (RepublicMP warns at the
+join), the mods' state is not compared for that player: one PC has a hash the
+other has not, and a re-sync cannot fix that. A missing mod that changes the
+game still shows up as a desync of the game itself.
+
 ## Other functions
 
 | Function | Use |
