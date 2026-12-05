@@ -127,6 +127,18 @@ typedef struct RepublicMP_Api {
      * simulation, not what only draws. When two PCs' numbers differ the session
      * reports "mods' state" and the log names each mod's number. */
     int (*RegisterStateHash)(const char* name, RepublicMP_StateHash hash, void* user);
+
+    /* ---- Who may act where (Republics mode) ----------------------------------
+     * In a Republics session each player builds and acts on their own republic's
+     * land and buildings only. A command's handler asks, BEFORE it changes
+     * anything, whether the player who sent the command may act on this
+     * building, vehicle or point, and does nothing when the answer is 0.
+     * Call them inside your command's handler (they are about that command's
+     * sender); they answer 1 everywhere else and whenever no such rule applies
+     * (an ordinary co-op session, single player). Main thread. */
+    int (*MayActOnBuilding)(const void* building);
+    int (*MayActOnVehicle)(const void* vehicle);
+    int (*MayActOnPoint)(float x, float y, float z);
 } RepublicMP_Api;
 
 /* Exported by RepublicMP.dll: the table, or NULL when `wantedVersion` is newer

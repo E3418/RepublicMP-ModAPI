@@ -158,6 +158,28 @@ join), the mods' state is not compared for that player: one PC has a hash the
 other has not, and a re-sync cannot fix that. A missing mod that changes the
 game still shows up as a desync of the game itself.
 
+## Who may act where (Republics)
+
+In a Republics session each player builds and acts on their own republic's land
+and buildings only. A command's handler must keep to it, or a mod becomes a way
+round the rule:
+
+```c
+void OnMove(int player, const void* data, unsigned size, void* user) {
+    const MoveMsg* m = (const MoveMsg*)data;
+    void* b = api->BuildingFromRef(m->building);
+    if (!b || !api->MayActOnBuilding(b)) return;          /* the sender may not touch it */
+    if (!api->MayActOnPoint(m->x, m->y, m->z)) return;    /* nor build there */
+    MoveBuilding(b, m);
+}
+```
+
+`MayActOnBuilding`, `MayActOnVehicle` and `MayActOnPoint` are about the player
+who sent the command, so call them inside the handler; they answer 1 outside
+one and whenever no such rule applies (ordinary co-op, single player). Check
+before you change anything, and do nothing when the answer is 0: every PC
+checks the same way, so every PC refuses the same command.
+
 ## Other functions
 
 | Function | Use |
