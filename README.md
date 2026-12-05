@@ -1,7 +1,8 @@
 # RepublicMP Mod API
 
-The public interface of [RepublicMP](https://github.com/E3418/RepublicMP), the
-multiplayer mod for *Workers & Resources: Soviet Republic*. It lets **other
+The public interface of RepublicMP, the multiplayer mod for
+*Workers & Resources: Soviet Republic* (download and support:
+[Discord](https://discord.gg/BRTAYNKAYu)). It lets **other
 mods** take part in a multiplayer session: a mod describes a change as a small
 command, and RepublicMP runs it on every PC at the same moment.
 
@@ -10,7 +11,8 @@ command, and RepublicMP runs it on every PC at the same moment.
 
 ## Status
 
-**Version 1** (early). What is in it:
+**Version 1** (early). Needs **RepublicMP 0.8.13 or newer**; older versions
+do not have the interface (`RepublicMP_GetApi` is not exported). What is in it:
 
 - finding RepublicMP from a mod, whichever mod loader started the mod
   (TesmioLoader, a plugin folder, a proxy DLL, ...);
@@ -52,4 +54,4 @@ docs/      MOD_API.md               how it works and the rules a mod must keep
 
 Issues and pull requests are welcome. Contributions to this repository are
 accepted under the MIT License. For anything about RepublicMP itself, use the
-main project's Discord or issue tracker.
+[Discord](https://discord.gg/BRTAYNKAYu).
