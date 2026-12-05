@@ -9,6 +9,7 @@
 #define REPUBLICMP_CLIENT_H
 
 #include <windows.h>
+#include <psapi.h>
 #include "republicmp_mod_api.h"
 
 #ifdef __cplusplus
@@ -17,13 +18,25 @@ extern "C" {
 
 static const RepublicMP_Api* g_republicmpApi = 0;
 
-/* The API table, or NULL when RepublicMP is not loaded (or too old). */
+/* The API table, or NULL when RepublicMP is not loaded (or too old). Looks for
+ * RepublicMP.dll by name first, then for any DLL in the process that exports
+ * RepublicMP_GetApi (a renamed copy, a test build). */
 static const RepublicMP_Api* RepublicMP_Connect(void)
 {
+    RepublicMP_GetApiFn get = 0;
+    HMODULE dll;
     if (g_republicmpApi) return g_republicmpApi;
-    HMODULE dll = GetModuleHandleW(L"RepublicMP.dll");
-    if (!dll) return 0;
-    RepublicMP_GetApiFn get = (RepublicMP_GetApiFn)GetProcAddress(dll, REPUBLICMP_GETAPI_EXPORT);
+    dll = GetModuleHandleW(L"RepublicMP.dll");
+    if (dll) get = (RepublicMP_GetApiFn)GetProcAddress(dll, REPUBLICMP_GETAPI_EXPORT);
+    if (!get) {
+        HMODULE mods[1024];
+        DWORD needed = 0, i, n;
+        if (K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed)) {
+            n = needed / sizeof(HMODULE);
+            if (n > sizeof(mods) / sizeof(mods[0])) n = sizeof(mods) / sizeof(mods[0]);
+            for (i = 0; i < n && !get; i++) get = (RepublicMP_GetApiFn)GetProcAddress(mods[i], REPUBLICMP_GETAPI_EXPORT);
+        }
+    }
     if (!get) return 0;
     g_republicmpApi = get(REPUBLICMP_API_VERSION);
     return g_republicmpApi;

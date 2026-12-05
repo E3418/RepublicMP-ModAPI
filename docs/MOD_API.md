@@ -17,8 +17,8 @@ deterministic (see "Rules").
 
 ## How RepublicMP finds your mod
 
-RepublicMP does not care which loader started your mod. After it starts (and
-again when a session starts) it looks at every DLL in the game's process; any
+RepublicMP does not care which loader started your mod. When it starts, and
+again after every world load, it looks at every DLL in the game's process; any
 that exports `RepublicMP_ModInit` is called once with the API table:
 
 ```c
@@ -79,14 +79,88 @@ DLLs in its log and warns at a join when two PCs' lists differ.
 A handler that crashes is caught and logged by RepublicMP (the game goes on),
 but the change was not made on that PC.
 
+## Buildings and vehicles
+
+A pointer to a building means nothing on another PC. Put a **reference** in your
+command instead:
+
+```c
+unsigned long long ref = api->BuildingRef(building);   /* on the clicking PC  */
+void* building = api->BuildingFromRef(ref);             /* in the handler, every PC */
+```
+
+A reference is the object's place in the world's list plus a check of its id,
+so it names the same object on every PC of a session. `FromRef` answers NULL
+when the object is gone; your handler must then do nothing. 0 is "none".
+`VehicleRef` / `VehicleFromRef` work the same way. Main thread.
+
+## Random numbers
+
+Your own `rand()` gives different numbers on every PC. Use:
+
+```c
+unsigned r = api->Random(key);
+```
+
+The number comes from the session's seed, the current tick and `key`: the same
+key at the same tick gives the same number on every PC. Nothing is taken from
+the game's own random stream, and there is no state to keep in step. Use a
+different key for each draw within one tick (for example a building's
+reference plus a counter).
+
+## Every tick
+
+```c
+api->RegisterTick(OnTick, user);
+void OnTick(unsigned long long tick, void* user);
+```
+
+Called on the main thread after every simulation tick: in single player too,
+and in a session at the same tick on every PC. This is the place for a mod's
+own rules (growth, decay, timers). The same rules as for a command's handler;
+inside it `IsApplying()` is 1. At most 16 tick handlers in all.
+
+## Your data in the save
+
+A joining player and a re-sync load the **host's** save. Your mod's state must
+be in it, or the joining PC starts from a different state.
+
+```c
+api->RegisterSave("mymod", OnWrite, OnRead, user);
+
+void OnWrite(void* user)            { api->SavePut("count", "12"); }
+void OnRead(int found, void* user)  { char v[32];
+                                      count = found && api->SaveGet("count", v, sizeof v) ? atoi(v) : 0; }
+```
+
+- `OnWrite` is called while the game saves; call `SavePut(key, value)` inside it.
+- `OnRead` is called after **every** load, with `found` 1 when the save had your
+  data. Reset your state when it has not: every PC loads the same save, so every
+  PC then starts from the same state.
+- Keys: like command names. Values: text, one line, at most 4000 characters.
+- The data goes into the save's `republicmp.ini`, section `[mods]`, as
+  `mymod.count=12`.
+
+## Your state in the desync check
+
+```c
+api->RegisterStateHash("mymod", OnHash, user);
+unsigned long long OnHash(void* user) { return HashOfWhatDecidesTheSimulation(); }
+```
+
+Called on every PC at each check (main thread). Return the same number when your
+mod's state is the same. When two PCs' numbers differ, the session reports
+"mods' state" and the log lists each mod's number, so the player can see which
+mod parted.
+
 ## Other functions
 
 | Function | Use |
 |---|---|
-| `IsSession()` | 1 while a multiplayer session runs on this PC |
-| `IsApplying()` | 1 while this thread runs a handler: code the handler calls must not send again |
+| `IsSession()` | 1 while a multiplayer session runs on this PC: actions must go through commands |
+| `IsApplying()` | 1 while this thread runs one of your callbacks that run on every PC (a handler, a tick, the save, the hash): code it calls must not send again |
 | `LocalPlayer()` | this PC's player number (0 the host and outside a session) |
-| `CurrentTick()` | the simulation's tick count, the same on every PC at the same moment |
+| `CurrentTick()` | the simulation's tick count, the same on every PC at the same moment (0 outside a session) |
 | `Log(text)` | a line in RepublicMP's log, prefixed `modapi` |
 
 ## Versioning
@@ -98,9 +172,10 @@ against. A version is never removed while mods use it.
 
 ## Support and limits
 
-- Version 1 carries commands only. Anything your mod keeps in memory that
-  decides the simulation (its own entities, its own tick logic) is not yet
-  saved with the world, sent to a joining player or checked for desyncs: for
-  now, keep your mod's state derivable from the game's, or reset it at a load.
+- Every callback runs behind a guard: a crash in your code is a log line and a
+  call not made on that PC (the PCs then differ and the session says so), not a
+  closed game. Do not rely on it: fix the crash.
+- Do not unload your DLL while the game runs: RepublicMP keeps your handlers.
+- The data of a command comes from another PC: check its size and contents.
 - RepublicMP is closed source; this API is the supported way to work with it.
   Do not patch RepublicMP.dll or call into it by address.

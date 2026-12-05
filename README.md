@@ -15,10 +15,13 @@ command, and RepublicMP runs it on every PC at the same moment.
 - finding RepublicMP from a mod, whichever mod loader started the mod
   (TesmioLoader, a plugin folder, a proxy DLL, ...);
 - commands: register a handler by name, send a command, and the handler runs
-  on every PC at the same tick, in the same order.
+  on every PC at the same tick, in the same order;
+- references to buildings and vehicles that name the same object on every PC;
+- random numbers that are the same on every PC;
+- a call after every simulation tick;
+- the mod's own data in the save (so joining players and re-syncs get it);
+- the mod's state in the desync check.
 
-Planned: a per-tick callback, deterministic random numbers, stable references to
-buildings and vehicles, a mod's own data in the save and in the desync check.
 The interface only grows (see "Versioning" in the docs).
 
 ## Quick start

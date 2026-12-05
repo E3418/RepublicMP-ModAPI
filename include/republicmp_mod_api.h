@@ -41,6 +41,19 @@ extern "C" {
  * valid during the call. */
 typedef void (*RepublicMP_CommandHandler)(int player, const void* data, unsigned size, void* user);
 
+/* Runs on the game's main thread after every simulation tick - in single player
+ * too, and in a session at the same tick on every PC. `tick` counts the ticks
+ * of the session (outside a session: of this PC's run). The same rules as for
+ * a command's handler. */
+typedef void (*RepublicMP_TickHandler)(unsigned long long tick, void* user);
+
+/* The mod's own data in the save (see RegisterSave). */
+typedef void (*RepublicMP_SaveWrite)(void* user);
+typedef void (*RepublicMP_SaveRead)(int found, void* user);
+
+/* The mod's state for the desync check (see RegisterStateHash). */
+typedef unsigned long long (*RepublicMP_StateHash)(void* user);
+
 typedef struct RepublicMP_Api {
     unsigned structSize; /* sizeof(RepublicMP_Api) as the DLL knows it */
     unsigned apiVersion; /* the version served (REPUBLICMP_API_VERSION) */
@@ -74,6 +87,46 @@ typedef struct RepublicMP_Api {
 
     /* A line in RepublicMP's log, prefixed "modapi". */
     void (*Log)(const char* text);
+
+    /* ---- Buildings and vehicles by a number every PC knows ----------------
+     * A pointer means nothing on another PC; put a reference in a command
+     * instead. 0 is "none". FromRef answers NULL when the object is gone (or the
+     * reference was made in another world). Main thread. */
+    unsigned long long (*BuildingRef)(const void* building);
+    void* (*BuildingFromRef)(unsigned long long ref);
+    unsigned long long (*VehicleRef)(const void* vehicle);
+    void* (*VehicleFromRef)(unsigned long long ref);
+
+    /* ---- Random numbers that are the same on every PC ----------------------
+     * A number from the session's seed, the current tick and `key`: the same
+     * key at the same tick gives the same number on every PC, and nothing is
+     * drawn from the game's own stream. Use a different key for each draw of a
+     * tick (an object's reference plus a counter, say). Outside a session it is
+     * still a fine random number, just not the same on another run. */
+    unsigned (*Random)(unsigned key);
+
+    /* ---- Every simulation tick ----------------------------------------------
+     * Registers a handler called after every tick (RepublicMP_TickHandler).
+     * Returns 1, or 0 when there is no room (16 handlers). */
+    int (*RegisterTick)(RepublicMP_TickHandler handler, void* user);
+
+    /* ---- The mod's own data in the save -------------------------------------
+     * So that a joining player (who loads the host's save) and a re-sync get
+     * your mod's state too. `name` is your mod's prefix (same rules as a command
+     * name). `write` is called while the game saves: call SavePut inside it.
+     * `read` is called after every load, `found` 1 when the save had your data:
+     * call SaveGet inside it. Keys: like command names. Values: text, one line,
+     * at most 4000 characters (no line breaks). Returns 1, or 0 on a bad name. */
+    int (*RegisterSave)(const char* name, RepublicMP_SaveWrite write, RepublicMP_SaveRead read, void* user);
+    int (*SavePut)(const char* key, const char* value);
+    int (*SaveGet)(const char* key, char* out, unsigned outSize);
+
+    /* ---- The mod's state in the desync check ---------------------------------
+     * `hash` is called on every PC at each check (main thread) and must return
+     * the same number when your mod's state is the same: hash what decides the
+     * simulation, not what only draws. When two PCs' numbers differ the session
+     * reports "mods' state" and the log names each mod's number. */
+    int (*RegisterStateHash)(const char* name, RepublicMP_StateHash hash, void* user);
 } RepublicMP_Api;
 
 /* Exported by RepublicMP.dll: the table, or NULL when `wantedVersion` is newer
@@ -82,9 +135,9 @@ typedef const RepublicMP_Api* (*RepublicMP_GetApiFn)(unsigned wantedVersion);
 #define REPUBLICMP_GETAPI_EXPORT "RepublicMP_GetApi"
 
 /* Optional export of YOUR mod: RepublicMP finds it in every DLL of the game's
- * process after it starts (and again when a session starts) and calls it once
- * with the table, whatever loader started the mod. Register your commands
- * here. Return 0 for success; non-zero says "do not use multiplayer with me". */
+ * process when it starts and again after every world load, and calls it once
+ * with the table, whatever loader started the mod. Register everything here.
+ * Return 0 for success; non-zero says "do not use multiplayer with me". */
 typedef int (*RepublicMP_ModInitFn)(const RepublicMP_Api* api);
 #define REPUBLICMP_MODINIT_EXPORT "RepublicMP_ModInit"
 
