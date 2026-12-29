@@ -125,27 +125,58 @@ inside it `IsApplying()` is 1. At most 16 tick handlers in all.
 A joining player and a re-sync load the **host's** save. Your mod's state must
 be in it, or the joining PC starts from a different state.
 
-```c
-api->RegisterSave("mymod", OnWrite, OnRead, user);
+Register the callbacks in `RepublicMP_ModInit` with
+`api->RegisterSave("mymod", OnWrite, OnRead, NULL)`. Return an error if
+registration fails. Here `api` is the table you kept at startup and `count`
+is an unsigned counter owned by the game thread.
 
-void OnWrite(void* user)            { api->SavePut("count", "12"); }
-void OnRead(int found, void* user)  { char v[32];
-                                      count = found && api->SaveGet("count", v, sizeof v) ? atoi(v) : 0; }
+```c
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+
+static unsigned count;
+
+void OnWrite(void* user) {
+    char v[16];
+    (void)user;
+    snprintf(v, sizeof v, "%u", count);
+    if (!api->SavePut("count", v)) api->Log("mymod: could not save count");
+}
+
+void OnRead(int found, void* user) {
+    char v[4001] = {0};
+    unsigned n = 0;
+    (void)user;
+    count = 0;
+    if (!found || !api->SaveGet("count", v, sizeof v)) return;
+    if (!v[0] || !memchr(v, 0, sizeof v)) return;
+    for (size_t i = 0; v[i]; ++i) {
+        unsigned digit = (unsigned)(v[i] - '0');
+        if (digit > 9 || n > (UINT_MAX - digit) / 10) return;
+        n = n * 10 + digit;
+    }
+    count = n;
+}
 ```
 
-- `OnWrite` is called while the game saves; call `SavePut(key, value)` inside it.
-- `OnRead` is called after **every** load, with `found` 1 when the save had your
-  data. Reset your state when it has not: every PC loads the same save, so every
-  PC then starts from the same state.
+- Call `SavePut` inside `OnWrite` while the game saves.
+- `OnRead` runs after **every** load. The example starts at zero if the
+  key is missing, the value is malformed or the number is out of range.
 - Keys: like command names. Values: text, one line, at most 4000 characters.
 - The data goes into the save's `republicmp.ini`, section `[mods]`, as
-  `mymod.count=12`.
+  `mymod.count=37` when the counter is 37.
 
 ## Your state in the desync check
 
+Call `api->RegisterStateHash("mymod", OnHash, NULL)` during startup
+and check its return value. For the counter above, the whole state is one number.
+
 ```c
-api->RegisterStateHash("mymod", OnHash, user);
-unsigned long long OnHash(void* user) { return HashOfWhatDecidesTheSimulation(); }
+unsigned long long OnHash(void* user) {
+    (void)user;
+    return count;
+}
 ```
 
 Called on every PC at each check (main thread). Return the same number when your
@@ -160,17 +191,29 @@ game still shows up as a desync of the game itself.
 
 ## Who may act where (Republics)
 
-In a Republics session each player builds and acts on their own republic's land
-and buildings only. A command's handler must keep to it, or a mod becomes a way
-round the rule:
+In a Republics session players can only act on their own land and buildings.
+Check that the required functions are available before accepting a move.
+Here `MayActOnPoint` is the last function the handler needs in the v1 table.
+Define `ValidMove` to check coordinates and other rules of your mod.
 
 ```c
+#include <stddef.h>
+#include <string.h>
+
 void OnMove(int player, const void* data, unsigned size, void* user) {
-    const MoveMsg* m = (const MoveMsg*)data;
-    void* b = api->BuildingFromRef(m->building);
-    if (!b || !api->MayActOnBuilding(b)) return;          /* the sender may not touch it */
-    if (!api->MayActOnPoint(m->x, m->y, m->z)) return;    /* nor build there */
-    MoveBuilding(b, m);
+    MoveMsg m;
+    void* b;
+    (void)player;
+    (void)user;
+    if (!data || size != sizeof m) return;
+    if (api->structSize < offsetof(RepublicMP_Api, MayActOnPoint) + sizeof api->MayActOnPoint ||
+        !api->BuildingFromRef || !api->MayActOnBuilding || !api->MayActOnPoint) return;
+    memcpy(&m, data, sizeof m);
+    if (!ValidMove(&m)) return;
+    b = api->BuildingFromRef(m.building);
+    if (!b || !api->MayActOnBuilding(b)) return;
+    if (!api->MayActOnPoint(m.x, m.y, m.z)) return;
+    MoveBuilding(b, &m);
 }
 ```
 
@@ -192,13 +235,21 @@ checks the same way, so every PC refuses the same command.
 
 ## Versioning
 
-`RepublicMP_GetApi(wanted)` returns a table when the DLL can serve that
-version, else NULL. A later version only **appends** functions to the table;
-check `structSize` before using a function newer than the version you built
-against. A version is never removed while mods use it.
+`RepublicMP_GetApi(wanted)` returns a table if the DLL supports that version,
+otherwise NULL. Versions stay available while mods use them. New functions
+are appended to the table. Even two v1 builds can have different table
+sizes. Earlier v1 headers ended before `MayActOnBuilding`.
+
+Check `structSize` against the end of the last member you need **before**
+reading any required function pointers, then check each pointer for NULL.
+If your mod depends on these functions, fail initialization when any are
+missing so all players use the same rules.
 
 ## Support and limits
 
+- In C++, define the entry point as `extern "C" __declspec(dllexport) int
+  RepublicMP_ModInit(const RepublicMP_Api* api)` so the loader finds the
+  exact export name `RepublicMP_ModInit`.
 - Every callback runs behind a guard: a crash in your code is a log line and a
   call not made on that PC (the PCs then differ and the session says so), not a
   closed game. Do not rely on it: fix the crash.
