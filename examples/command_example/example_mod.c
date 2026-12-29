@@ -24,9 +24,16 @@
 #include <stddef.h>
 #include <string.h>
 #include <windows.h>
-#include "republicmp_client.h"
+#include "republicmp_mod_api.h"
 
-/* ModInit supplies this table before registering callbacks or starting F10.
+/* The loader looks up the exact export names, including in C++ builds. */
+#ifdef __cplusplus
+#define EXAMPLE_EXPORT extern "C" __declspec(dllexport)
+#else
+#define EXAMPLE_EXPORT __declspec(dllexport)
+#endif
+
+/* ModInit supplies this table before starting the F10 thread.
  * It stays valid for the life of the process. */
 static const RepublicMP_Api* g_api;
 
@@ -43,6 +50,17 @@ static unsigned Said(void)
 typedef struct SayMsg {
     char text[64];
 } SayMsg;
+
+/* The wire format is a NUL-terminated UTF-8 string, at most 63 bytes.
+ * Reject an oversized message instead of splitting a multibyte character. */
+static int MessageLength(const char* text, size_t capacity)
+{
+    size_t n = strnlen(text, capacity);
+    if (n == capacity) return -1;
+    if (n && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)n, NULL, 0))
+        return -1;
+    return (int)n;
+}
 
 static void Log(const char* line)
 {
@@ -67,21 +85,31 @@ static void OnSay(int player, const void* data, unsigned size, void* user)
     SayMsg msg;
     (void)player;
     (void)user;
-    if (!data || size != sizeof(SayMsg)) return;
+    if (!g_api || !data || size != sizeof(SayMsg)) return;
     memcpy(&msg, data, sizeof(msg));
-    if (!memchr(msg.text, 0, sizeof msg.text)) return;
+    if (MessageLength(msg.text, sizeof msg.text) < 0) return;
     DoSay(&msg);
 }
 
 /* Your tool calls this where it used to act at once. */
-__declspec(dllexport) void Example_Say(const char* text)
+EXAMPLE_EXPORT void Example_Say(const char* text)
 {
     SayMsg msg;
-    if (!text) return;
+    int length;
+    if (!g_api || !text) return;
+    length = MessageLength(text, sizeof msg.text);
+    if (length < 0) {
+        Log("example.say rejected: expected up to 63 bytes of UTF-8");
+        return;
+    }
     memset(&msg, 0, sizeof(msg));
-    strncpy(msg.text, text, sizeof(msg.text) - 1);
-    /* In a session: sent, and OnSay makes it on every PC. Otherwise: make it here. */
-    if (!RepublicMP_Send("example.say", &msg, sizeof(msg))) DoSay(&msg);
+    memcpy(msg.text, text, (size_t)length);
+    /* Use the table supplied by ModInit even when discovery by DLL name fails. */
+    if (!g_api->IsSession() || g_api->IsApplying()) {
+        DoSay(&msg);
+    } else if (!g_api->SendCommand("example.say", &msg, sizeof msg)) {
+        Log("example.say rejected by SendCommand");
+    }
 }
 
 /* After every simulation tick, on every PC. */
@@ -101,6 +129,7 @@ static void OnSaveWrite(void* user)
 {
     char value[16];
     (void)user;
+    if (!g_api) return;
     _snprintf(value, sizeof(value), "%u", Said());
     value[sizeof(value) - 1] = 0;
     if (!g_api->SavePut("said", value)) Log("example: could not save said");
@@ -126,6 +155,7 @@ static void OnSaveRead(int found, void* user)
     char value[4001] = {0};
     unsigned count = 0;
     (void)user;
+    if (!g_api) return;
     if (found && g_api->SaveGet("said", value, sizeof value) &&
         (!memchr(value, 0, sizeof value) || !ReadCount(value, &count)))
         Log("example: invalid said value, using zero");
@@ -169,31 +199,30 @@ static DWORD WINAPI KeyThread(LPVOID unused)
 
 /* RepublicMP finds this export in every DLL of the process, whichever loader
  * started it, and calls it once. Register everything here. */
-__declspec(dllexport) int RepublicMP_ModInit(const RepublicMP_Api* api)
+EXAMPLE_EXPORT int RepublicMP_ModInit(const RepublicMP_Api* api)
 {
-    static int started = 0;
+    HANDLE thread;
     if (!api || api->structSize < offsetof(RepublicMP_Api, RegisterStateHash) + sizeof api->RegisterStateHash ||
         api->apiVersion < REPUBLICMP_API_VERSION || !api->RegisterStateHash ||
         !api->Log || !api->IsSession || !api->IsApplying || !api->LocalPlayer ||
         !api->SendCommand || !api->RegisterCommand || !api->RegisterTick ||
         !api->RegisterSave || !api->SavePut || !api->SaveGet)
         return 1;
-    g_api = api;
+    if (g_api) return g_api == api ? 0 : 1;
     if (!api->RegisterCommand("example.say", OnSay, 0) || !api->RegisterTick(OnTick, 0) ||
         !api->RegisterSave("example", OnSaveWrite, OnSaveRead, 0) ||
         !api->RegisterStateHash("example", OnStateHash, 0)) {
         api->Log("example: callback registration failed");
         return 1;
     }
-    if (!started) {
-        HANDLE thread = CreateThread(0, 0, KeyThread, 0, 0, 0);
-        if (!thread) {
-            api->Log("example: could not start key thread");
-            return 1;
-        }
-        started = 1;
-        CloseHandle(thread);
+    g_api = api;
+    thread = CreateThread(0, 0, KeyThread, 0, 0, 0);
+    if (!thread) {
+        g_api = NULL;
+        api->Log("example: could not start key thread");
+        return 1;
     }
+    CloseHandle(thread);
     api->Log("example mod ready (press F10)");
     return 0;
 }

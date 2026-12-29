@@ -27,23 +27,27 @@ static HANDLE WINAPI FakeThread(LPSECURITY_ATTRIBUTES attributes, SIZE_T size,
 } } while (0)
 
 static int reject, ready, writeFailed;
+static int session = 1, applying, sent, rejected;
 static const char* failure = "";
 static char saved[64];
 static SayMsg pending;
 static RepublicMP_Api mock;
 
-static int IsSession(void) { return 1; }
-static int IsApplying(void) { return 0; }
+static int IsSession(void) { return session; }
+static int IsApplying(void) { return applying; }
 static int Player(void) { return 0; }
 static void Record(const char* text)
 {
+    if (strstr(text, "example.say rejected")) ++rejected;
     if (strstr(text, "example mod ready")) ready = 1;
     if (strstr(text, "could not save")) writeFailed = 1;
 }
 static int Send(const char* name, const void* data, unsigned size)
 {
-    (void)name; (void)data; (void)size;
-    return 0;
+    ++sent;
+    if (reject || strcmp(name, "example.say") || !data || size != sizeof pending) return 0;
+    memcpy(&pending, data, size);
+    return 1;
 }
 static int SavePut(const char* key, const char* value)
 {
@@ -100,11 +104,41 @@ static int Concurrent(void)
     return 0;
 }
 
+static int Utf8(void)
+{
+    char text[65];
+    int i;
+    /* 32 Cyrillic letters occupy 64 bytes, one more than the payload allows. */
+    for (i = 0; i < 64; i += 2) memcpy(text + i, "\xD1\x8F", 2);
+    text[64] = 0;
+    Example_Say(text);
+    CHECK(rejected == 1 && !sent && !OnStateHash(NULL));
+    Example_Say("\xD1");
+    CHECK(rejected == 2 && !sent && !OnStateHash(NULL));
+    strcpy(pending.text, "\xD1");
+    OnSay(0, &pending, sizeof pending, NULL);
+    CHECK(!OnStateHash(NULL));
+
+    text[62] = '!';
+    text[63] = 0;
+    Example_Say(text);
+    CHECK(sent == 1 && !memcmp(pending.text, text, 64) && !OnStateHash(NULL));
+    OnSay(0, &pending, sizeof pending, NULL);
+    CHECK(OnStateHash(NULL) == 1);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     const char* test;
     CHECK(argc == 2);
     test = argv[1];
+    if (!strcmp(test, "exports")) {
+        HMODULE self = GetModuleHandleW(NULL);
+        CHECK(self && GetProcAddress(self, REPUBLICMP_MODINIT_EXPORT));
+        CHECK(GetProcAddress(self, "Example_Say"));
+        return 0;
+    }
     mock.structSize = sizeof mock;
     mock.apiVersion = REPUBLICMP_API_VERSION;
     mock.IsSession = IsSession;
@@ -137,11 +171,40 @@ int main(int argc, char** argv)
         failThread = !strcmp(test, "thread");
         CHECK(RepublicMP_ModInit(&mock) != 0);
         CHECK(!ready && threadAttempts == failThread);
+        /* Some callbacks may already have been registered before failure. */
+        Example_Say("inactive");
+        OnSay(0, &pending, sizeof pending, NULL);
+        strcpy(saved, "7");
+        OnSaveRead(1, NULL);
+        OnSaveWrite(NULL);
+        CHECK(!sent && !OnStateHash(NULL) && !strcmp(saved, "7"));
         return 0;
     }
     CHECK(RepublicMP_ModInit(&mock) == 0 && ready && threadAttempts == 1);
+    if (!strcmp(test, "reinit")) {
+        RepublicMP_Api other = mock;
+        failure = "command"; /* A second registration would fail. */
+        CHECK(!RepublicMP_ModInit(&mock) && threadAttempts == 1);
+        CHECK(RepublicMP_ModInit(&other) != 0 && threadAttempts == 1);
+        return 0;
+    }
     if (!strcmp(test, "concurrent")) return Concurrent();
-    if (!strcmp(test, "save")) {
+    if (!strcmp(test, "utf8")) return Utf8();
+    if (!strcmp(test, "send")) {
+        Example_Say("hello");
+        CHECK(sent == 1 && !strcmp(pending.text, "hello") && !OnStateHash(NULL));
+        applying = 1;
+        OnSay(0, &pending, sizeof pending, NULL);
+        CHECK(sent == 1 && OnStateHash(NULL) == 1);
+    } else if (!strcmp(test, "rejected")) {
+        reject = 1;
+        Example_Say("not queued");
+        CHECK(sent == 1 && rejected && !OnStateHash(NULL));
+    } else if (!strcmp(test, "offline") || !strcmp(test, "applying")) {
+        session = applying = !strcmp(test, "applying");
+        Example_Say("local");
+        CHECK(!sent && OnStateHash(NULL) == 1);
+    } else if (!strcmp(test, "save")) {
         OnSay(0, &pending, sizeof pending, NULL);
         OnSaveWrite(NULL);
         CHECK(!strcmp(saved, "1"));
