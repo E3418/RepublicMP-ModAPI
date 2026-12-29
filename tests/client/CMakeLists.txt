@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.15)
+project(republicmp_client_test C)
+enable_testing()
+add_executable(test_client test_client.c)
+target_include_directories(test_client PRIVATE ../../include)
+add_test(NAME client_send COMMAND test_client)
