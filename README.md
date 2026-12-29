@@ -29,18 +29,21 @@ The interface only grows (see "Versioning" in the docs).
 ## Quick start
 
 1. Add `include/republicmp_mod_api.h` and `include/republicmp_client.h` to your mod.
-2. Export `RepublicMP_ModInit` and register your commands in it.
-3. Call `RepublicMP_Send(name, data, size)` where your tool used to change
+2. Export `RepublicMP_ModInit`, register your commands and keep the supplied
+   API pointer for the lifetime of the process.
+3. Pass that pointer to `RepublicMP_SendWithApi` when your tool changes
    the game. Apply the change locally only for `REPUBLICMP_SEND_LOCAL`.
    The registered handler applies queued commands on every PC.
 
 ```c
-int result = RepublicMP_Send("mymod.move", &msg, sizeof msg);
+int result = RepublicMP_SendWithApi(api, "mymod.move", &msg, sizeof msg);
 if (result == REPUBLICMP_SEND_LOCAL) MoveBuilding(&msg);
 if (result == REPUBLICMP_SEND_REJECTED) ReportFailedMove();
 ```
 
-This revision of the header returns -1 for a rejected command. Test
+For mods that also run without RepublicMP, `RepublicMP_Send` can discover
+the API and allow local play when no API is available.
+Both helpers return -1 for a rejected command. Test
 `result == REPUBLICMP_SEND_QUEUED` for success, since both 1 and -1 are
 nonzero. Rebuild mods using the helper. The v1 DLL interface is unchanged.
 

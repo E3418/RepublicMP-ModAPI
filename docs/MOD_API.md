@@ -22,22 +22,29 @@ again after every world load, it looks at every DLL in the game's process; any
 that exports `RepublicMP_ModInit` is called once with the API table:
 
 ```c
-__declspec(dllexport) int RepublicMP_ModInit(const RepublicMP_Api* api)
+static const RepublicMP_Api* api;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+__declspec(dllexport) int RepublicMP_ModInit(const RepublicMP_Api* supplied)
 {
-    if (!api || !REPUBLICMP_HAS(api, RegisterCommand) ||
-        api->apiVersion < REPUBLICMP_API_VERSION || RepublicMP_Bind(api) != api)
-        return 1;
-    return api->RegisterCommand("mymod.move", OnMove, 0) ? 0 : 1;
+    if (!supplied || !REPUBLICMP_HAS(supplied, RegisterCommand) ||
+        supplied->apiVersion < REPUBLICMP_API_VERSION) return 1;
+    if (!supplied->RegisterCommand("mymod.move", OnMove, 0)) return 1;
+    api = supplied;
+    return 0;
 }
 ```
 
 This example includes `republicmp_client.h`. Check every callback registration
 before reporting successful initialization. Use `REPUBLICMP_HAS` with a
 non-null table pointer to check that a function fits and is present.
-`RepublicMP_Bind` caches the first table in the current translation unit.
-You can also look RepublicMP up yourself (`RepublicMP_Connect()` in
-`republicmp_client.h`, or `GetProcAddress(RepublicMP.dll, "RepublicMP_GetApi")`).
-If RepublicMP is not loaded, it answers NULL: your mod works as it did.
+Use `RepublicMP_SendWithApi(api, ...)` when you have the table. It
+rejects a null or incomplete table and never searches for the DLL again.
+For optional integrations, `RepublicMP_Connect()` discovers the API and
+`RepublicMP_Send` allows local execution if discovery fails. The cache
+used by `RepublicMP_Bind` and `RepublicMP_Connect` is per translation unit.
 
 ## Commands
 
@@ -59,18 +66,17 @@ int SendCommand(const char* name, const void* data, unsigned size);
   PC, at the same tick, in the same order as the other commands. `player` is who
   sent it (0 the host, 1.. the players).
 
-The `RepublicMP_Send` helper in this revision of `republicmp_client.h`
-distinguishes three outcomes.
+The two send helpers in `republicmp_client.h` distinguish three outcomes.
 
 | Result | Caller action |
 |---|---|
-| `REPUBLICMP_SEND_LOCAL` (0) | Apply once. The API or session is absent, or the current thread is already applying a synchronized callback. |
+| `REPUBLICMP_SEND_LOCAL` (0) | Apply once outside a session or inside a synchronized callback. Only the discovery helper also returns this when the API is absent. |
 | `REPUBLICMP_SEND_QUEUED` (1) | Wait for the registered handler. |
 | `REPUBLICMP_SEND_REJECTED` (-1) | Report the failure. Leave simulation state unchanged. |
 
 ```c
-int result = RepublicMP_Send("mymod.move", &msg, sizeof msg);
-if (result == REPUBLICMP_SEND_LOCAL) MoveBuilding(&msg);
+int result = RepublicMP_SendWithApi(api, "mymod.move", &msg, sizeof msg);
+if (result == REPUBLICMP_SEND_LOCAL) ApplyMoveLocally(&msg);
 if (result == REPUBLICMP_SEND_REJECTED) ReportFailedMove();
 ```
 

@@ -4,7 +4,8 @@
  *
  * RepublicMP may be absent (a player without it), or start after your mod.
  * RepublicMP_Connect() answers NULL then; ask again later (once per session
- * start, say). RepublicMP_Send() is the whole pattern in one call. */
+ * start, say). If ModInit supplied a table, prefer RepublicMP_SendWithApi()
+ * so a failed second lookup cannot turn an online action into a local one. */
 #ifndef REPUBLICMP_CLIENT_H
 #define REPUBLICMP_CLIENT_H
 
@@ -62,15 +63,24 @@ enum RepublicMP_SendResult {
     REPUBLICMP_SEND_QUEUED = 1
 };
 
-static __inline int RepublicMP_Send(const char* name, const void* data, unsigned size)
+/* Use the supplied table directly, including from another translation unit.
+ * Missing or incomplete tables are errors when the caller expects an API. */
+static __inline int RepublicMP_SendWithApi(const RepublicMP_Api* api, const char* name,
+                                           const void* data, unsigned size)
 {
-    const RepublicMP_Api* api = RepublicMP_Connect();
-    if (!api) return REPUBLICMP_SEND_LOCAL;
-    if (!REPUBLICMP_HAS(api, SendCommand) || api->apiVersion < REPUBLICMP_API_VERSION ||
+    if (!api || !REPUBLICMP_HAS(api, SendCommand) || api->apiVersion < REPUBLICMP_API_VERSION ||
         !api->IsSession || !api->IsApplying)
         return REPUBLICMP_SEND_REJECTED;
     if (!api->IsSession() || api->IsApplying()) return REPUBLICMP_SEND_LOCAL;
     return api->SendCommand(name, data, size) ? REPUBLICMP_SEND_QUEUED : REPUBLICMP_SEND_REJECTED;
+}
+
+/* For optional integrations only: absence of the mod permits local play. */
+static __inline int RepublicMP_Send(const char* name, const void* data, unsigned size)
+{
+    const RepublicMP_Api* api = RepublicMP_Connect();
+    if (!api) return REPUBLICMP_SEND_LOCAL;
+    return RepublicMP_SendWithApi(api, name, data, size);
 }
 
 #ifdef __cplusplus

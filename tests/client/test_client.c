@@ -39,6 +39,14 @@ int main(void)
 
     CHECK(!RepublicMP_Connect());
     CHECK(RepublicMP_Send("test.move", &msg, sizeof msg) == 0);
+    /* A valid ModInit table must work even if the loader cannot be found. */
+    CHECK(RepublicMP_SendWithApi(NULL, "test.move", &msg, sizeof msg) == REPUBLICMP_SEND_REJECTED);
+    CHECK(RepublicMP_SendWithApi(&table, "test.move", &msg, sizeof msg) == REPUBLICMP_SEND_LOCAL);
+    session = 1;
+    CHECK(RepublicMP_SendWithApi(&table, "test.move", &msg, sizeof msg) == REPUBLICMP_SEND_QUEUED);
+    CHECK(RepublicMP_SendWithApi(&table, "unknown", &msg, sizeof msg) == REPUBLICMP_SEND_REJECTED);
+    CHECK(sent == 2 && !RepublicMP_Connect());
+    sent = session = 0;
     available = 1;
     CHECK(RepublicMP_Connect() == &table);
     CHECK(RepublicMP_Send("test.move", &msg, sizeof msg) == 0);
