@@ -10,22 +10,36 @@
 
 #include <windows.h>
 #include <psapi.h>
+#include <stddef.h>
 #include "republicmp_mod_api.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-static const RepublicMP_Api* g_republicmpApi = 0;
+/* The DLL owns the table for the process lifetime. A worker and the game
+ * thread can discover it concurrently. Never cache a failed lookup. */
+static PVOID volatile g_republicmpApi = 0;
+
+static __inline const RepublicMP_Api* RepublicMP_Bind(const RepublicMP_Api* api)
+{
+    PVOID previous = InterlockedCompareExchangePointer(&g_republicmpApi, (PVOID)api, NULL);
+    return previous ? (const RepublicMP_Api*)previous : api;
+}
+
+/* Check the size before reading a function from an older, shorter table. */
+#define REPUBLICMP_HAS(api, member) \
+    ((api)->structSize >= offsetof(RepublicMP_Api, member) + sizeof((api)->member) && (api)->member)
 
 /* The API table, or NULL when RepublicMP is not loaded (or too old). Looks for
  * RepublicMP.dll by name first, then for any DLL in the process that exports
  * RepublicMP_GetApi (a renamed copy, a test build). */
-static const RepublicMP_Api* RepublicMP_Connect(void)
+static __inline const RepublicMP_Api* RepublicMP_Connect(void)
 {
     RepublicMP_GetApiFn get = 0;
     HMODULE dll;
-    if (g_republicmpApi) return g_republicmpApi;
+    const RepublicMP_Api* cached = RepublicMP_Bind(NULL);
+    if (cached) return cached;
     dll = GetModuleHandleW(L"RepublicMP.dll");
     if (dll) get = (RepublicMP_GetApiFn)GetProcAddress(dll, REPUBLICMP_GETAPI_EXPORT);
     if (!get) {
@@ -37,22 +51,26 @@ static const RepublicMP_Api* RepublicMP_Connect(void)
             for (i = 0; i < n && !get; i++) get = (RepublicMP_GetApiFn)GetProcAddress(mods[i], REPUBLICMP_GETAPI_EXPORT);
         }
     }
-    if (!get) return 0;
-    g_republicmpApi = get(REPUBLICMP_API_VERSION);
-    return g_republicmpApi;
+    return RepublicMP_Bind(get ? get(REPUBLICMP_API_VERSION) : NULL);
 }
 
-/* In a session: sends the command (the handler registered for `name` makes the
- * change on every PC, this one included) and returns 1. Otherwise returns 0 and
- * the caller makes the change itself:
- *
- *     if (!RepublicMP_Send("mymod.move", &msg, sizeof msg)) MoveBuilding(&msg);
- *
- * and the handler registered for "mymod.move" calls MoveBuilding too. */
-static int RepublicMP_Send(const char* name, const void* data, unsigned size)
+/* Zero is the only result that permits local execution. This keeps the old
+ * if (!RepublicMP_Send(...)) idiom safe. Check QUEUED explicitly for success. */
+enum RepublicMP_SendResult {
+    REPUBLICMP_SEND_REJECTED = -1,
+    REPUBLICMP_SEND_LOCAL = 0,
+    REPUBLICMP_SEND_QUEUED = 1
+};
+
+static __inline int RepublicMP_Send(const char* name, const void* data, unsigned size)
 {
     const RepublicMP_Api* api = RepublicMP_Connect();
-    return api && api->IsSession() && !api->IsApplying() && api->SendCommand(name, data, size);
+    if (!api) return REPUBLICMP_SEND_LOCAL;
+    if (!REPUBLICMP_HAS(api, SendCommand) || api->apiVersion < REPUBLICMP_API_VERSION ||
+        !api->IsSession || !api->IsApplying)
+        return REPUBLICMP_SEND_REJECTED;
+    if (!api->IsSession() || api->IsApplying()) return REPUBLICMP_SEND_LOCAL;
+    return api->SendCommand(name, data, size) ? REPUBLICMP_SEND_QUEUED : REPUBLICMP_SEND_REJECTED;
 }
 
 #ifdef __cplusplus

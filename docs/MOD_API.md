@@ -24,11 +24,17 @@ that exports `RepublicMP_ModInit` is called once with the API table:
 ```c
 __declspec(dllexport) int RepublicMP_ModInit(const RepublicMP_Api* api)
 {
-    api->RegisterCommand("mymod.move", OnMove, 0);
-    return 0;               /* non-zero: "do not use multiplayer with me" */
+    if (!api || !REPUBLICMP_HAS(api, RegisterCommand) ||
+        api->apiVersion < REPUBLICMP_API_VERSION || RepublicMP_Bind(api) != api)
+        return 1;
+    return api->RegisterCommand("mymod.move", OnMove, 0) ? 0 : 1;
 }
 ```
 
+This example includes `republicmp_client.h`. Check every callback registration
+before reporting successful initialization. Use `REPUBLICMP_HAS` with a
+non-null table pointer to check that a function fits and is present.
+`RepublicMP_Bind` caches the first table in the current translation unit.
 You can also look RepublicMP up yourself (`RepublicMP_Connect()` in
 `republicmp_client.h`, or `GetProcAddress(RepublicMP.dll, "RepublicMP_GetApi")`).
 If RepublicMP is not loaded, it answers NULL: your mod works as it did.
@@ -46,19 +52,32 @@ int SendCommand(const char* name, const void* data, unsigned size);
   (a pointer on your PC means nothing on another).
 - **SendCommand** returns 1 when the command was queued. It will run on every PC,
   this one included, at a later tick boundary. **Do not also make the change
-  yourself.** It returns 0 when there is no session (make the change yourself,
-  as without multiplayer) or the command is invalid.
+  yourself.** A zero return can mean either no session or an invalid
+  command. Once a session was detected, a failed send must leave the local
+  simulation unchanged.
 - **handler(player, data, size, user)** runs on the game's main thread, on every
   PC, at the same tick, in the same order as the other commands. `player` is who
   sent it (0 the host, 1.. the players).
 
-The helper in `republicmp_client.h` does the send-or-run pattern:
+The `RepublicMP_Send` helper in this revision of `republicmp_client.h`
+distinguishes three outcomes.
+
+| Result | Caller action |
+|---|---|
+| `REPUBLICMP_SEND_LOCAL` (0) | Apply once. The API or session is absent, or the current thread is already applying a synchronized callback. |
+| `REPUBLICMP_SEND_QUEUED` (1) | Wait for the registered handler. |
+| `REPUBLICMP_SEND_REJECTED` (-1) | Report the failure. Leave simulation state unchanged. |
 
 ```c
-if (!RepublicMP_Send("mymod.move", &msg, sizeof msg)) MoveBuilding(&msg);
+int result = RepublicMP_Send("mymod.move", &msg, sizeof msg);
+if (result == REPUBLICMP_SEND_LOCAL) MoveBuilding(&msg);
+if (result == REPUBLICMP_SEND_REJECTED) ReportFailedMove();
 ```
 
-and your handler calls the same `MoveBuilding`. One code path, never two.
+The older `if (!RepublicMP_Send(...))` local fallback still works. A nonzero
+return no longer guarantees a queued command. Compare explicitly to
+`REPUBLICMP_SEND_QUEUED` when reporting success. The raw `SendCommand` API
+keeps its original 0/1 return convention.
 
 ## Rules for a handler
 
